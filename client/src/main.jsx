@@ -1,0 +1,1233 @@
+
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import "./styles.css";
+
+const QUESTION_TIME = 90;
+
+const DIMENSIONS = [
+  ["accuracy", "Technical accuracy"],
+  ["conceptualUnderstanding", "Conceptual understanding"],
+  ["relevance", "Question relevance"],
+  ["completeness", "Completeness & depth"],
+  ["practicalApplication", "Practical application"],
+  ["communication", "Clarity & communication"]
+];
+
+function readHistory() {
+  try {
+    const value = JSON.parse(localStorage.getItem("prepwise-history") || "[]");
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function App() {
+  const [role, setRole] = useState("Software Engineer");
+  const [difficulty, setDifficulty] = useState("Intermediate");
+  const [questions, setQuestions] = useState([]);
+  const [answers, setAnswers] = useState({});
+  const [results, setResults] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [step, setStep] = useState("setup");
+  const [history, setHistory] = useState(readHistory);
+
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [timeLeft, setTimeLeft] = useState(QUESTION_TIME);
+  const [timerActive, setTimerActive] = useState(false);
+  const [recordingId, setRecordingId] = useState(null);
+  const [voiceMessage, setVoiceMessage] = useState("");
+  const [speechSupported, setSpeechSupported] = useState(false);
+
+  const recognitionRef = useRef(null);
+  const recognitionBaseRef = useRef("");
+  const currentQuestion = questions[currentIndex];
+
+  const currentAnswer = currentQuestion
+    ? answers[currentQuestion.id] || ""
+    : "";
+
+  const completedCount = questions.filter(
+    (q) => (answers[q.id] || "").trim()
+  ).length;
+
+  useEffect(() => {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    setSpeechSupported(Boolean(SpeechRecognition));
+
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      }
+
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  // The timer only runs while the candidate is actively recording.
+  useEffect(() => {
+    if (step !== "interview" || !timerActive || timeLeft <= 0) return;
+
+    const timer = window.setInterval(() => {
+      setTimeLeft((previous) => {
+        if (previous <= 1) {
+          window.clearInterval(timer);
+          setTimerActive(false);
+
+          if (recognitionRef.current) {
+            recognitionRef.current.stop();
+          }
+
+          setRecordingId(null);
+          setVoiceMessage(
+            "Time is up. Your answer has been preserved. You can review and edit it."
+          );
+
+          return 0;
+        }
+
+        return previous - 1;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [step, timerActive, timeLeft]);
+
+  function updateAnswer(questionId, value) {
+    setAnswers((previous) => ({
+      ...previous,
+      [questionId]: value
+    }));
+  }
+
+  function stopRecording() {
+    setTimerActive(false);
+
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+    }
+
+    setRecordingId(null);
+  }
+
+  function speakQuestion(question) {
+    if (!("speechSynthesis" in window)) {
+      setVoiceMessage("Text-to-speech is not supported in this browser.");
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(question);
+    utterance.lang = "en-IN";
+    utterance.rate = 0.9;
+    utterance.pitch = 1;
+
+    utterance.onend = () => {
+      setVoiceMessage("Question finished. Start recording when you're ready.");
+    };
+
+    utterance.onerror = () => {
+      setVoiceMessage("Unable to read the question aloud.");
+    };
+
+    window.speechSynthesis.speak(utterance);
+    setVoiceMessage("PREPWISE is reading the question.");
+  }
+
+  function startRecording(replaceAnswer = false) {
+    if (!currentQuestion) return;
+
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setVoiceMessage("Speech recognition unavailable. Please type your answer.");
+      return;
+    }
+
+    if (timeLeft <= 0) {
+      setVoiceMessage("Your response time has expired.");
+      return;
+    }
+
+    if (recognitionRef.current) {
+      recognitionRef.current.onend = null;
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    const existingAnswer = replaceAnswer ? "" : currentAnswer;
+    recognitionBaseRef.current = existingAnswer;
+
+    if (replaceAnswer) {
+      updateAnswer(currentQuestion.id, "");
+    }
+
+    setError("");
+    setVoiceMessage("Listening... Speak clearly.");
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((result) => result[0].transcript)
+        .join("")
+        .trim();
+
+      const combinedAnswer = recognitionBaseRef.current
+        ? `${recognitionBaseRef.current} ${transcript}`.trim()
+        : transcript;
+
+      updateAnswer(currentQuestion.id, combinedAnswer);
+    };
+
+    recognition.onerror = (event) => {
+      setTimerActive(false);
+      setRecordingId(null);
+
+      if (event.error === "not-allowed") {
+        setVoiceMessage("Microphone permission denied. Check Chrome permissions.");
+      } else if (event.error === "no-speech") {
+        setVoiceMessage("No speech detected. Try again or type your answer.");
+      } else {
+        setVoiceMessage(
+          `Speech recognition error: ${event.error}. You can type your answer.`
+        );
+      }
+    };
+
+    recognition.onend = () => {
+      setTimerActive(false);
+      setRecordingId(null);
+      recognitionRef.current = null;
+      setVoiceMessage("Recording stopped. Review and correct your transcript.");
+    };
+
+    recognitionRef.current = recognition;
+
+    try {
+      recognition.start();
+      setRecordingId(currentQuestion.id);
+      setTimerActive(true);
+    } catch {
+      recognitionRef.current = null;
+      setRecordingId(null);
+      setTimerActive(false);
+      setVoiceMessage("Could not start recording. Please try again.");
+    }
+  }
+
+  function moveToQuestion(nextIndex) {
+    if (nextIndex < 0 || nextIndex >= questions.length) return;
+
+    stopRecording();
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    setCurrentIndex(nextIndex);
+    setTimeLeft(QUESTION_TIME);
+    setTimerActive(false);
+    setVoiceMessage("");
+
+    const nextQuestion = questions[nextIndex];
+
+    if (nextQuestion && "speechSynthesis" in window) {
+      window.setTimeout(() => {
+        speakQuestion(nextQuestion.question);
+      }, 250);
+    }
+  }
+
+  async function generateInterview() {
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch("/api/questions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role, difficulty })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Could not generate questions.");
+      }
+
+      if (!Array.isArray(data.questions) || data.questions.length === 0) {
+        throw new Error("The server returned no interview questions.");
+      }
+
+      setQuestions(data.questions);
+      setAnswers({});
+      setResults(null);
+      setCurrentIndex(0);
+      setTimeLeft(QUESTION_TIME);
+      setTimerActive(false);
+      setRecordingId(null);
+      setVoiceMessage("");
+      setStep("interview");
+
+      if ("speechSynthesis" in window) {
+        window.setTimeout(() => {
+          speakQuestion(data.questions[0].question);
+        }, 350);
+      }
+    } catch (err) {
+      setError(err.message || "Unable to connect to PREPWISE.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function submitInterview() {
+    if (recordingId !== null) {
+      setError("Stop recording before submitting.");
+      return;
+    }
+
+    const unanswered = questions.filter(
+      (q) => !(answers[q.id] || "").trim()
+    );
+
+    if (unanswered.length > 0) {
+      setError(
+        `${unanswered.length} question(s) remain unanswered. Please complete all questions.`
+      );
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+
+    try {
+      const payload = questions.map((q) => ({
+        questionId: q.id,
+        question: q.question,
+        answer: answers[q.id]
+      }));
+
+      const response = await fetch("/api/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers: payload, role, difficulty })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Evaluation failed.");
+      }
+
+      if (!Array.isArray(data.results)) {
+        throw new Error("The evaluator returned an invalid report.");
+      }
+
+      setResults(data);
+
+      const newSession = {
+        role,
+        difficulty,
+        averageScore: Number(data.averageScore || 0),
+        date: data.completedAt || new Date().toISOString(),
+        totalQuestions: data.totalQuestions || data.results.length,
+        evaluationMode: data.evaluationMode || "AI evaluation",
+        results: data.results
+      };
+
+      const updatedHistory = [newSession, ...readHistory()].slice(0, 50);
+
+      localStorage.setItem(
+        "prepwise-history",
+        JSON.stringify(updatedHistory)
+      );
+
+      setHistory(updatedHistory);
+      setStep("results");
+    } catch (err) {
+      setError(err.message || "Unable to evaluate your answers.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function restart() {
+    stopRecording();
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    setQuestions([]);
+    setAnswers({});
+    setResults(null);
+    setError("");
+    setVoiceMessage("");
+    setRecordingId(null);
+    setCurrentIndex(0);
+    setTimeLeft(QUESTION_TIME);
+    setTimerActive(false);
+    setStep("setup");
+    setHistory(readHistory());
+  }
+
+  function formatTime(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const remainingSeconds = seconds % 60;
+
+    return `${String(minutes).padStart(2, "0")}:${String(
+      remainingSeconds
+    ).padStart(2, "0")}`;
+  }
+
+  const averageScore = history.length
+    ? history.reduce((sum, item) => sum + Number(item.averageScore || 0), 0) /
+      history.length
+    : 0;
+
+  const personalBest = history.length
+    ? Math.max(...history.map((item) => Number(item.averageScore || 0)))
+    : 0;
+
+  const latestSession = history[0];
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-icon">P</div>
+          <span>PREPWISE</span>
+        </div>
+
+        <nav className="product-nav" aria-label="Main navigation">
+          <button
+            className={step === "setup" ? "product-nav-link active" : "product-nav-link"}
+            onClick={() => setStep("setup")}
+          >
+            Workspace
+          </button>
+          <button
+            className={step === "analytics" ? "product-nav-link active" : "product-nav-link"}
+            onClick={() => setStep("analytics")}
+          >
+            Analytics
+          </button>
+        </nav>
+
+        <div className="topbar-right">
+          <span className="status-dot"></span>
+          AI interview practice
+        </div>
+      </header>
+
+      <main className="container">
+        {step === "setup" && (
+          <>
+            <section className="hero">
+              <div className="eyebrow">YOUR CAREER. YOUR PREPARATION.</div>
+              <h1>
+                Prepare with purpose.<br />
+                <span>Perform with confidence.</span>
+              </h1>
+              <p>
+                Practice structured interviews, strengthen your answers,
+                and discover opportunities to improve through AI-powered
+                performance evaluation.
+              </p>
+            </section>
+
+            <section className="dashboard-overview">
+              <div className="dashboard-heading">
+                <div>
+                  <div className="eyebrow">YOUR PERFORMANCE AT A GLANCE</div>
+                  <h2>Practice dashboard</h2>
+                  <p>Insights from completed sessions saved in this browser.</p>
+                </div>
+                <button className="dashboard-link" onClick={() => setStep("analytics")}>
+                  View analytics →
+                </button>
+              </div>
+
+              <DashboardMetrics history={history} />
+            </section>
+
+            <section className="dashboard-feature">
+              <div className="feature-copy">
+                <span className="eyebrow">YOUR NEXT INTERVIEW STARTS HERE</span>
+                <h2>Turn preparation into performance.</h2>
+                <p>
+                  Practice role-specific questions, answer naturally,
+                  and receive structured AI feedback to improve your next attempt.
+                </p>
+              </div>
+              <div className="feature-art" aria-hidden="true">
+                <div className="feature-orbit orbit-one"></div>
+                <div className="feature-orbit orbit-two"></div>
+                <div className="feature-core">✦</div>
+                <div className="feature-chip chip-one">AI feedback</div>
+                <div className="feature-chip chip-two">Voice practice</div>
+              </div>
+            </section>
+
+            <section className="panel setup-panel">
+              <div className="section-heading">
+                <div>
+                  <div className="eyebrow">GET STARTED</div>
+                  <h2>Build your interview</h2>
+                  <p>Choose your target role and practice difficulty.</p>
+                </div>
+                <div className="step-label">01 / 03</div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="role">TARGET ROLE</label>
+                <select id="role" value={role} onChange={(e) => setRole(e.target.value)}>
+                  <option>Software Engineer</option>
+                  <option>Data Analyst</option>
+                  <option>AI/ML Engineer</option>
+                  <option>Business Analyst</option>
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="difficulty">DIFFICULTY LEVEL</label>
+                <select
+                  id="difficulty"
+                  value={difficulty}
+                  onChange={(e) => setDifficulty(e.target.value)}
+                >
+                  <option>Beginner</option>
+                  <option>Intermediate</option>
+                  <option>Advanced</option>
+                </select>
+              </div>
+
+              <div className="info-strip">
+                <div className="info-item">
+                  <strong>05</strong>
+                  <span>Questions</span>
+                </div>
+                <div className="info-item">
+                  <strong>90s</strong>
+                  <span>Speaking time</span>
+                </div>
+                <div className="info-item">
+                  <strong>10</strong>
+                  <span>Maximum score</span>
+                </div>
+              </div>
+
+              <button
+                className="primary-button"
+                onClick={generateInterview}
+                disabled={loading}
+              >
+                {loading ? "Preparing interview..." : "Start interview →"}
+              </button>
+            </section>
+
+            <section className="history-section">
+              <div className="section-heading">
+                <div>
+                  <div className="eyebrow">YOUR PRACTICE ACTIVITY</div>
+                  <h2>Recent sessions</h2>
+                </div>
+              </div>
+
+              {history.length === 0 ? (
+                <div className="analytics-note">
+                  Your completed interviews will appear here.
+                </div>
+              ) : (
+                history.slice(0, 5).map((item, index) => (
+                  <div className="history-row" key={`${item.date}-${index}`}>
+                    <div>
+                      <strong>{item.role}</strong>
+                      <span>
+                        {item.difficulty} ·{" "}
+                        {new Date(item.date).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <strong>{Number(item.averageScore || 0).toFixed(1)}/10</strong>
+                  </div>
+                ))
+              )}
+            </section>
+          </>
+        )}
+
+        {step === "analytics" && (
+          <AnalyticsView history={history} onStart={() => setStep("setup")} />
+        )}
+
+        {error && <div className="error-message">{error}</div>}
+
+        {step === "interview" && currentQuestion && (
+          <section className="panel">
+            <div className="section-heading">
+              <div>
+                <div className="eyebrow">INTERVIEW IN PROGRESS</div>
+                <h2>{role}</h2>
+                <p>{difficulty} level · {questions.length} questions</p>
+              </div>
+              <div className="step-label">02 / 03</div>
+            </div>
+
+            <div className="interview-overview">
+              <div className="overview-item">
+                <span>QUESTION</span>
+                <strong>
+                  {String(currentIndex + 1).padStart(2, "0")} /{" "}
+                  {String(questions.length).padStart(2, "0")}
+                </strong>
+              </div>
+
+              <div className={`timer-card ${timeLeft <= 15 ? "timer-warning" : ""}`}>
+                <span>{timerActive ? "SPEAKING TIME" : "TIME AVAILABLE"}</span>
+                <strong>{formatTime(timeLeft)}</strong>
+              </div>
+
+              <div className="overview-item">
+                <span>COMPLETED</span>
+                <strong>{completedCount} / {questions.length}</strong>
+              </div>
+            </div>
+
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{
+                  width: `${((currentIndex + 1) / questions.length) * 100}%`
+                }}
+              />
+            </div>
+
+            <div className="question-card active-question">
+              <div className="question-number">
+                QUESTION {String(currentIndex + 1).padStart(2, "0")}
+              </div>
+
+              <h3>{currentQuestion.question}</h3>
+
+              <div className="voice-controls">
+                <button
+                  type="button"
+                  className="voice-button"
+                  onClick={() => speakQuestion(currentQuestion.question)}
+                >
+                  🔊 Hear question
+                </button>
+
+                {recordingId === currentQuestion.id ? (
+                  <button
+                    type="button"
+                    className="voice-button stop-recording"
+                    onClick={stopRecording}
+                  >
+                    ■ Stop recording
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="voice-button record-button"
+                    onClick={() => startRecording(false)}
+                    disabled={!speechSupported || timeLeft === 0 || recordingId !== null}
+                  >
+                    ● Start recording
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="voice-button"
+                  onClick={() => startRecording(true)}
+                  disabled={!speechSupported || timeLeft === 0 || recordingId !== null}
+                >
+                  ↻ Re-record answer
+                </button>
+              </div>
+
+              {recordingId === currentQuestion.id && (
+                <div className="recording-indicator">
+                  <span className="recording-dot"></span>
+                  Listening... Your speaking timer is running.
+                </div>
+              )}
+
+              <label className="transcript-label">
+                YOUR ANSWER / TRANSCRIPT
+              </label>
+
+              <textarea
+                rows="7"
+                placeholder="Your spoken answer will appear here. You can also type or edit your answer..."
+                value={currentAnswer}
+                onChange={(e) => updateAnswer(currentQuestion.id, e.target.value)}
+              />
+
+              <div className="answer-meta">
+                <span>
+                  {currentAnswer.trim()
+                    ? currentAnswer.trim().split(/\s+/).length
+                    : 0}{" "}
+                  words
+                </span>
+                <span>
+                  {currentAnswer.trim() ? "Answer saved in session" : "No answer yet"}
+                </span>
+              </div>
+
+              <p className="transcript-note">
+                Your speaking timer pauses when recording stops. Review the
+                transcript, correct errors, or re-record before continuing.
+              </p>
+
+              {voiceMessage && (
+                <div className="voice-message" role="status">
+                  {voiceMessage}
+                </div>
+              )}
+
+              {timeLeft === 0 && (
+                <div className="timer-expired-message">
+                  Your speaking time has ended. Your transcript is preserved
+                  and can still be edited.
+                </div>
+              )}
+            </div>
+
+            <div className="question-navigation">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => moveToQuestion(currentIndex - 1)}
+                disabled={currentIndex === 0 || recordingId !== null}
+              >
+                ← Previous
+              </button>
+
+              {currentIndex < questions.length - 1 ? (
+                <button
+                  type="button"
+                  className="primary-button navigation-next"
+                  onClick={() => moveToQuestion(currentIndex + 1)}
+                  disabled={recordingId !== null}
+                >
+                  Next question →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="primary-button navigation-next"
+                  onClick={submitInterview}
+                  disabled={loading || recordingId !== null}
+                >
+                  {loading ? "AI is evaluating..." : "Submit interview →"}
+                </button>
+              )}
+            </div>
+
+            <p className="navigation-hint">
+              Your answers are preserved when navigating. You must answer all
+              questions before submitting.
+            </p>
+          </section>
+        )}
+
+        {step === "results" && results && (
+          <ResultsView results={results} onRestart={restart} />
+        )}
+
+        <footer className="footer">
+          <span>PREPWISE</span>
+          <span>Interview practice, built for progress.</span>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+function DashboardMetrics({ history }) {
+  const sessions = history.length;
+  const average = sessions
+    ? `${(
+        history.reduce((sum, item) => sum + Number(item.averageScore || 0), 0) /
+        sessions
+      ).toFixed(1)}/10`
+    : "—";
+
+  const best = sessions
+    ? `${Math.max(...history.map((item) => Number(item.averageScore || 0))).toFixed(1)}/10`
+    : "—";
+
+  const latest = history[0];
+
+  return (
+    <div className="dashboard-metrics">
+      <MetricCard
+        label="COMPLETED SESSIONS"
+        value={sessions}
+        detail="Saved practice sessions"
+        icon="✦"
+      />
+      <MetricCard
+        label="AVERAGE SCORE"
+        value={average}
+        detail="Across saved sessions"
+        icon="◉"
+      />
+      <MetricCard
+        label="PERSONAL BEST"
+        value={best}
+        detail="Highest session score"
+        icon="↗"
+      />
+      <MetricCard
+        label="LATEST SESSION"
+        value={latest ? `${Number(latest.averageScore || 0).toFixed(1)}/10` : "—"}
+        detail={latest?.role || "No session yet"}
+        icon="◷"
+      />
+    </div>
+  );
+}
+
+function MetricCard({ label, value, detail, icon }) {
+  return (
+    <article className="metric-card">
+      <div className="metric-card-top">
+        <span>{label}</span>
+        <i>{icon}</i>
+      </div>
+      <strong>{value}</strong>
+      <small>{detail}</small>
+    </article>
+  );
+}
+
+function AnalyticsView({ history, onStart }) {
+  const sorted = [...history].slice(0, 10).reverse();
+  const scores = sorted.map((item) =>
+    Math.max(0, Math.min(10, Number(item.averageScore || 0)))
+  );
+
+  const average = scores.length
+    ? scores.reduce((sum, score) => sum + score, 0) / scores.length
+    : 0;
+
+  const best = scores.length ? Math.max(...scores) : 0;
+
+  const totalAnswers = history.reduce(
+    (sum, session) =>
+      sum + Number(session.totalQuestions || session.results?.length || 0),
+    0
+  );
+
+  const chartPoints = scores
+    .map((score, index) => {
+      const x = scores.length === 1 ? 250 : 35 + (index * 430) / (scores.length - 1);
+      const y = 155 - score * 12;
+      return `${x},${y}`;
+    })
+    .join(" ");
+
+  const dimensionAverages = DIMENSIONS.map(([key, label]) => {
+    const values = history.flatMap((session) =>
+      (session.results || [])
+        .map((item) => item.dimensionScores?.[key])
+        .filter((value) => value !== null && value !== undefined && Number.isFinite(Number(value)))
+        .map(Number)
+    );
+
+    return {
+      label,
+      score: values.length
+        ? values.reduce((sum, value) => sum + value, 0) / values.length
+        : null
+    };
+  });
+
+  return (
+    <section className="analytics-page">
+      <div className="analytics-hero">
+        <div>
+          <div className="eyebrow">PREPWISE INSIGHTS</div>
+          <h1>Your progress, <span>made visible.</span></h1>
+          <p>
+            A clear view of your interview practice, performance trends
+            and opportunities to improve.
+          </p>
+          <button className="primary-button analytics-start" onClick={onStart}>
+            Start a new interview →
+          </button>
+        </div>
+
+        <div className="analytics-illustration" aria-hidden="true">
+          <div className="analytics-orbit"></div>
+          <div className="analytics-orbit orbit-small"></div>
+          <div className="analytics-visual-card">
+            <span>PERFORMANCE INDEX</span>
+            <b>{history.length ? `${Math.round(average * 10)}%` : "—"}</b>
+            <div className="visual-bars">
+              <i /><i /><i /><i /><i /><i /><i />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {history.length === 0 ? (
+        <div className="analytics-empty">
+          <div className="empty-graphic">✦</div>
+          <h2>Your analytics start with your first interview.</h2>
+          <p>
+            Complete a practice session to see score trends, personal
+            bests and competency-level performance.
+          </p>
+          <button className="primary-button" onClick={onStart}>
+            Start an interview →
+          </button>
+        </div>
+      ) : (
+        <>
+          <DashboardMetrics history={history} />
+
+          <div className="analytics-grid">
+            <article className="analytics-panel trend-panel">
+              <div className="analytics-panel-heading">
+                <div>
+                  <span className="section-kicker">SCORE PROGRESSION</span>
+                  <h2>Session trend</h2>
+                  <p>Recent {scores.length} saved sessions · scores out of 10</p>
+                </div>
+                <strong>{average.toFixed(1)}<small>/10 avg.</small></strong>
+              </div>
+
+              <div className="chart-wrap">
+                <svg
+                  viewBox="0 0 500 190"
+                  role="img"
+                  aria-label="Line chart showing interview scores across saved sessions"
+                >
+                  <defs>
+                    <linearGradient id="trendFill" x1="0" x2="0" y1="0" y2="1">
+                      <stop offset="0%" stopColor="#8b9bff" stopOpacity=".30" />
+                      <stop offset="100%" stopColor="#8b9bff" stopOpacity="0" />
+                    </linearGradient>
+                  </defs>
+
+                  {[30, 90, 150].map((y) => (
+                    <line
+                      key={y}
+                      x1="25"
+                      x2="475"
+                      y1={y}
+                      y2={y}
+                      stroke="rgba(148,163,184,.13)"
+                      strokeDasharray="4 5"
+                    />
+                  ))}
+
+                  {scores.length > 1 && (
+                    <path
+                      d={`M ${chartPoints.replaceAll(" ", " L ")} L 465 170 L 35 170 Z`}
+                      fill="url(#trendFill)"
+                    />
+                  )}
+
+                  {scores.length > 0 && (
+                    <polyline
+                      points={chartPoints}
+                      fill="none"
+                      stroke="#8b9bff"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+
+                  {scores.map((score, index) => {
+                    const x = scores.length === 1
+                      ? 250
+                      : 35 + (index * 430) / (scores.length - 1);
+                    const y = 150 - score * 12;
+
+                    return (
+                      <g key={index}>
+                        <circle
+                          cx={x}
+                          cy={y}
+                          r="5"
+                          fill="#111a2e"
+                          stroke="#a9b4ff"
+                          strokeWidth="3"
+                        />
+                        <text
+                          x={x}
+                          y="184"
+                          textAnchor="middle"
+                          fill="#8290a9"
+                          fontSize="10"
+                        >
+                          {index + 1}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  <text x="4" y="32" fill="#8290a9" fontSize="10">10</text>
+                  <text x="8" y="92" fill="#8290a9" fontSize="10">5</text>
+                  <text x="8" y="153" fill="#8290a9" fontSize="10">0</text>
+                </svg>
+              </div>
+            </article>
+
+            <article className="analytics-panel best-panel">
+              <span className="section-kicker">PERSONAL BEST</span>
+              <div className="best-score">
+                {best.toFixed(1)}<small>/10</small>
+              </div>
+              <p>Your highest recorded interview score.</p>
+              <div className="best-track">
+                <span style={{ width: `${best * 10}%` }} />
+              </div>
+              <small>{history.length} sessions included</small>
+            </article>
+
+            <article className="analytics-panel question-panel">
+              <span className="section-kicker">COMPETENCY BREAKDOWN</span>
+              <h2>Six dimensions of performance</h2>
+              <p>
+                Average rubric scores from saved AI evaluations.
+                Sessions without dimension data are excluded.
+              </p>
+
+              {dimensionAverages.some((item) => item.score !== null) ? (
+                dimensionAverages
+                  .filter((item) => item.score !== null)
+                  .map((item) => (
+                    <div className="question-average" key={item.label}>
+                      <div>
+                        <span>{item.label}</span>
+                        <b>{item.score.toFixed(1)}/10</b>
+                      </div>
+                      <div className="question-average-track">
+                        <span style={{ width: `${item.score * 10}%` }} />
+                      </div>
+                    </div>
+                  ))
+              ) : (
+                <div className="analytics-note">
+                  Your next compatible AI evaluation will populate this
+                  breakdown. Older sessions may not contain dimension scores.
+                </div>
+              )}
+            </article>
+
+            <article className="analytics-panel insight-panel">
+              <span className="section-kicker">PRACTICE INSIGHTS</span>
+              <h2>Consistency creates progress.</h2>
+
+              <div className="insight-row">
+                <span className="insight-icon">◷</span>
+                <div>
+                  <b>{totalAnswers} answers evaluated</b>
+                  <small>Total responses across saved sessions.</small>
+                </div>
+              </div>
+
+              <div className="insight-row">
+                <span className="insight-icon">✦</span>
+                <div>
+                  <b>{new Set(history.map((item) => item.role)).size} role categories practised</b>
+                  <small>Variety helps you prepare for different interview formats.</small>
+                </div>
+              </div>
+
+              <div className="analytics-note">
+                Analytics are calculated locally from your saved browser
+                history. They are not synced across devices.
+              </div>
+            </article>
+          </div>
+
+          <div className="analytics-footnote">
+            Scores are AI-generated coaching estimates, not validated
+            hiring assessments. Trends compare saved session scores.
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function ResultsView({ results, onRestart }) {
+  const dimensions = DIMENSIONS.map(([key, label]) => {
+    const values = (results.results || [])
+      .map((item) => item.dimensionScores?.[key])
+      .filter((value) => value !== null && value !== undefined && Number.isFinite(Number(value)))
+      .map(Number);
+
+    return {
+      key,
+      label,
+      score: values.length
+        ? values.reduce((sum, value) => sum + value, 0) / values.length
+        : null
+    };
+  });
+
+  return (
+    <section className="panel results-panel">
+      <div className="section-heading">
+        <div>
+          <div className="eyebrow">SESSION COMPLETE</div>
+          <h2>Your performance report</h2>
+          <p>AI-powered assessment of your interview responses.</p>
+        </div>
+        <div className="step-label">03 / 03</div>
+      </div>
+
+      <div className="score-card">
+        <div className="score-label">OVERALL INTERVIEW SCORE</div>
+        <div className="score-number">
+          {Number(results.averageScore || 0).toFixed(1)}
+          <span>/10</span>
+        </div>
+        <p>
+          Average score across {results.totalQuestions || results.results?.length || 0}
+          {" "}evaluated responses.
+        </p>
+      </div>
+
+      {results.overallSummary && (
+        <div className="summary-card">
+          <div className="eyebrow">AI PERFORMANCE SUMMARY</div>
+          <p>{results.overallSummary}</p>
+        </div>
+      )}
+
+      {dimensions.some((item) => item.score !== null) && (
+        <div className="analytics-panel question-panel">
+          <span className="section-kicker">COMPETENCY PROFILE</span>
+          <h2>Your six performance dimensions</h2>
+
+          {dimensions
+            .filter((item) => item.score !== null)
+            .map((item) => (
+              <div className="question-average" key={item.key}>
+                <div>
+                  <span>{item.label}</span>
+                  <b>{item.score.toFixed(1)}/10</b>
+                </div>
+                <div className="question-average-track">
+                  <span style={{ width: `${item.score * 10}%` }} />
+                </div>
+              </div>
+            ))}
+        </div>
+      )}
+
+      {(results.results || []).map((item, index) => (
+        <div className="result-card" key={item.questionId || index}>
+          <div className="result-top">
+            <span>QUESTION {String(index + 1).padStart(2, "0")}</span>
+            <strong>{item.score}/10</strong>
+          </div>
+
+          <h3>{item.question}</h3>
+
+          <div className="submitted-answer">
+            <span>YOUR ANSWER</span>
+            <p>{item.answer}</p>
+          </div>
+
+          {item.dimensionScores && (
+            <div className="question-dimensions">
+              {DIMENSIONS.filter(([key]) => item.dimensionScores[key] !== undefined)
+                .map(([key, label]) => (
+                  <div className="question-average" key={key}>
+                    <div>
+                      <span>{label}</span>
+                      <b>{item.dimensionScores[key]}/10</b>
+                    </div>
+                    <div className="question-average-track">
+                      <span style={{ width: `${Number(item.dimensionScores[key]) * 10}%` }} />
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          <div className="feedback-block">
+            <strong>Strengths</strong>
+            <ul>
+              {(item.strengths || []).map((text, i) => (
+                <li key={i}>{text}</li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="feedback-block improvements">
+            <strong>Areas to improve</strong>
+            <ul>
+              {(item.improvements || []).map((text, i) => (
+                <li key={i}>{text}</li>
+              ))}
+            </ul>
+          </div>
+
+          {item.feedback && (
+            <div className="ai-feedback">
+              <strong>AI evaluator feedback</strong>
+              <p>{item.feedback}</p>
+            </div>
+          )}
+
+          {item.idealAnswer && (
+            <div className="ideal-answer">
+              <strong>Example of a strong answer</strong>
+              <p>{item.idealAnswer}</p>
+            </div>
+          )}
+        </div>
+      ))}
+
+      <div className="evaluation-disclaimer">
+        AI-generated scores are advisory coaching estimates and are not
+        validated hiring assessments.
+      </div>
+
+      <button className="primary-button" onClick={onRestart}>
+        Start another interview →
+      </button>
+
+      <button
+        className="secondary-button report-print-button"
+        onClick={() => window.print()}
+      >
+        Print / Save report as PDF
+      </button>
+    </section>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
