@@ -32,7 +32,7 @@ function readHistory() {
 
   try {
 
-const value = JSON.parse(localStorage.getItem("prepwise-history") || "[]");
+    const value = JSON.parse(localStorage.getItem("prepwise-history") || "[]");
 
     return Array.isArray(value) ? value : [];
 
@@ -46,59 +46,663 @@ const value = JSON.parse(localStorage.getItem("prepwise-history") || "[]");
 
 
 
+function VideoCapturePanel({ questionId, recordingId }) {
+
+  const [cameraStream, setCameraStream] = useState(null);
+
+  const [cameraError, setCameraError] = useState("");
+
+  const [isVideoRecording, setIsVideoRecording] = useState(false);
+
+  const [recordings, setRecordings] = useState({});
+
+
+
+  const previewRef = useRef(null);
+
+  const streamRef = useRef(null);
+
+  const recorderRef = useRef(null);
+
+  const chunksRef = useRef([]);
+
+  const recordingUrlsRef = useRef(new Map());
+
+
+
+  useEffect(() => {
+
+    if (previewRef.current && cameraStream) {
+
+      previewRef.current.srcObject = cameraStream;
+
+    }
+
+
+
+    if (previewRef.current && !cameraStream) {
+
+      previewRef.current.srcObject = null;
+
+    }
+
+  }, [cameraStream]);
+
+
+
+  async function enableCamera() {
+
+    setCameraError("");
+
+
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+
+      setCameraError(
+
+        "Camera access is unavailable. Open PREPWISE on localhost or through its secure HTTPS address."
+
+      );
+
+      return;
+
+    }
+
+
+
+    if (!window.MediaRecorder) {
+
+      setCameraError(
+
+        "This browser does not support local video recording. Try the latest version of Chrome or Edge."
+
+      );
+
+      return;
+
+    }
+
+
+
+    try {
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+
+        video: {
+
+          width: { ideal: 1280 },
+
+          height: { ideal: 720 },
+
+          facingMode: "user"
+
+        },
+
+        audio: {
+
+          echoCancellation: true,
+
+          noiseSuppression: true,
+
+          autoGainControl: true
+
+        }
+
+      });
+
+
+
+      streamRef.current = stream;
+
+      setCameraStream(stream);
+
+      setCameraError("");
+
+    } catch (error) {
+
+      const messages = {
+
+        NotAllowedError:
+
+          "Camera or microphone permission was denied. Allow access in your browser settings and try again.",
+
+        NotFoundError:
+
+          "No camera or microphone was found on this device.",
+
+        NotReadableError:
+
+          "Your camera or microphone is already being used by another application. Close that application and retry."
+
+      };
+
+
+
+      setCameraError(
+
+        messages[error.name] ||
+
+          "PREPWISE could not access your camera or microphone. Check device permissions and try again."
+
+      );
+
+    }
+
+  }
+
+
+
+  function disableCamera() {
+
+    if (recorderRef.current?.state === "recording") {
+
+      setCameraError("Stop the current answer recording before turning off the camera.");
+
+      return;
+
+    }
+
+
+
+    if (streamRef.current) {
+
+      streamRef.current.getTracks().forEach((track) => track.stop());
+
+    }
+
+
+
+    streamRef.current = null;
+
+    setCameraStream(null);
+
+    setCameraError("");
+
+  }
+
+
+
+  useEffect(() => {
+
+    if (recordingId !== questionId || !cameraStream) {
+
+      if (recorderRef.current?.state === "recording") {
+
+        recorderRef.current.stop();
+
+      }
+
+      return;
+
+    }
+
+
+
+    if (recorderRef.current?.state === "recording") return;
+
+
+
+    try {
+
+      const supportedTypes = [
+
+        "video/webm;codecs=vp9,opus",
+
+        "video/webm;codecs=vp8,opus",
+
+        "video/webm",
+
+        "video/mp4"
+
+      ];
+
+
+
+      const mimeType = supportedTypes.find((type) =>
+
+        window.MediaRecorder.isTypeSupported?.(type)
+
+      );
+
+
+
+      const recorder = mimeType
+
+        ? new MediaRecorder(cameraStream, { mimeType })
+
+        : new MediaRecorder(cameraStream);
+
+
+
+      const capturedQuestionId = questionId;
+
+
+
+      chunksRef.current = [];
+
+      recorderRef.current = recorder;
+
+
+
+      recorder.ondataavailable = (event) => {
+
+        if (event.data && event.data.size > 0) {
+
+          chunksRef.current.push(event.data);
+
+        }
+
+      };
+
+
+
+      recorder.onerror = () => {
+
+        setCameraError("Video recording encountered an error. Your transcript is still available.");
+
+        setIsVideoRecording(false);
+
+      };
+
+
+
+      recorder.onstop = () => {
+
+        const blob = new Blob(chunksRef.current, {
+
+          type: recorder.mimeType || "video/webm"
+
+        });
+
+
+
+        chunksRef.current = [];
+
+
+
+        if (blob.size > 0) {
+
+          const url = URL.createObjectURL(blob);
+
+          const previousUrl = recordingUrlsRef.current.get(capturedQuestionId);
+
+
+
+          if (previousUrl) URL.revokeObjectURL(previousUrl);
+
+
+
+          recordingUrlsRef.current.set(capturedQuestionId, url);
+
+
+
+          setRecordings((previous) => ({
+
+            ...previous,
+
+            [capturedQuestionId]: {
+
+              url,
+
+              size: blob.size,
+
+              recordedAt: new Date().toISOString()
+
+            }
+
+          }));
+
+        }
+
+
+
+        if (recorderRef.current === recorder) {
+
+          recorderRef.current = null;
+
+        }
+
+
+
+        setIsVideoRecording(false);
+
+      };
+
+
+
+      recorder.start(1000);
+
+      setIsVideoRecording(true);
+
+      setCameraError("");
+
+    } catch (error) {
+
+      recorderRef.current = null;
+
+      setIsVideoRecording(false);
+
+      setCameraError(
+
+        error.message || "PREPWISE could not start video recording in this browser."
+
+      );
+
+    }
+
+  }, [cameraStream, questionId, recordingId]);
+
+
+
+  useEffect(() => {
+
+    return () => {
+
+      const recorder = recorderRef.current;
+
+
+
+      if (recorder && recorder.state !== "inactive") {
+
+        recorder.onstop = null;
+
+        recorder.stop();
+
+      }
+
+
+
+      if (streamRef.current) {
+
+        streamRef.current.getTracks().forEach((track) => track.stop());
+
+      }
+
+
+
+      recordingUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+
+      recordingUrlsRef.current.clear();
+
+    };
+
+  }, []);
+
+
+
+  const currentRecording = recordings[questionId];
+
+
+
+  return (
+
+    <section className="video-capture-panel" aria-label="Video interview recording">
+
+      <div className="video-capture-heading">
+
+        <div>
+
+          <div className="eyebrow">VIDEO INTERVIEW</div>
+
+          <h3>Camera &amp; answer recording</h3>
+
+          <p>
+
+            Enable your camera before answering. When you start speech recording,
+
+            PREPWISE will also capture that answer locally.
+
+          </p>
+
+        </div>
+
+
+
+        <span className={`camera-status ${cameraStream ? "camera-status-ready" : ""}`}>
+
+          <span className="camera-status-dot" />
+
+          {isVideoRecording ? "Recording" : cameraStream ? "Camera ready" : "Camera off"}
+
+        </span>
+
+      </div>
+
+
+
+      <div className="video-capture-layout">
+
+        <div className="video-preview-frame">
+
+          {cameraStream ? (
+
+            <video
+
+              ref={previewRef}
+
+              className="video-preview"
+
+              autoPlay
+
+              muted
+
+              playsInline
+
+              aria-label="Live webcam preview"
+
+            />
+
+          ) : (
+
+            <div className="video-preview-placeholder">
+
+              <span className="video-camera-symbol">▣</span>
+
+              <strong>Camera preview is off</strong>
+
+              <span>Enable your camera to see yourself here.</span>
+
+            </div>
+
+          )}
+
+
+
+          {isVideoRecording && (
+
+            <div className="video-recording-badge">
+
+              <span className="recording-dot" />
+
+              VIDEO RECORDING
+
+            </div>
+
+          )}
+
+        </div>
+
+
+
+        <div className="video-capture-controls">
+
+          <div className="video-capture-control-copy">
+
+            <strong>{cameraStream ? "Your camera is ready" : "Camera access is optional"}</strong>
+
+            <span>
+
+              {cameraStream
+
+                ? "Start your spoken answer using the existing recording control. Video capture will start and stop with it."
+
+                : "Your existing text and speech interview works without enabling video."}
+
+            </span>
+
+          </div>
+
+
+
+          {cameraStream ? (
+
+            <button
+
+              type="button"
+
+              className="voice-button video-camera-button"
+
+              onClick={disableCamera}
+
+              disabled={isVideoRecording}
+
+            >
+
+              Turn off camera
+
+            </button>
+
+          ) : (
+
+            <button
+
+              type="button"
+
+              className="voice-button record-button video-camera-button"
+
+              onClick={enableCamera}
+
+            >
+
+              Enable camera &amp; microphone
+
+            </button>
+
+          )}
+
+
+
+          {cameraError && (
+
+            <p className="video-capture-error" role="alert">
+
+              {cameraError}
+
+            </p>
+
+          )}
+
+        </div>
+
+      </div>
+
+
+
+      {currentRecording && (
+
+        <div className="video-playback-section">
+
+          <div className="video-playback-heading">
+
+            <strong>Recorded answer for question {questionId}</strong>
+
+            <span>{(currentRecording.size / (1024 * 1024)).toFixed(1)} MB</span>
+
+          </div>
+
+
+
+          <video
+
+            className="video-playback"
+
+            src={currentRecording.url}
+
+            controls
+
+            playsInline
+
+          />
+
+        </div>
+
+      )}
+
+
+
+      <p className="video-privacy-note">
+
+        Privacy: camera and microphone access starts only after you enable them.
+
+        Video clips stay in this browser session, are not uploaded to the PREPWISE
+
+        server, and are cleared when you leave the interview.
+
+      </p>
+
+    </section>
+
+  );
+
+}
+
+
+
 function App() {
 
-const [role, setRole] = useState("Software Engineer");
+  const [role, setRole] = useState("Software Engineer");
 
-const [difficulty, setDifficulty] = useState("Intermediate");
+  const [difficulty, setDifficulty] = useState("Intermediate");
 
-const [interviewType, setInterviewType] = useState("Technical");
+  const [interviewType, setInterviewType] = useState("Technical");
 
-const [questionCount, setQuestionCount] = useState(5);
+  const [questionCount, setQuestionCount] = useState(5);
 
-const [jobDescription, setJobDescription] = useState("");
+  const [jobDescription, setJobDescription] = useState("");
 
-const [skillsInput, setSkillsInput] = useState("");
+  const [skillsInput, setSkillsInput] = useState("");
 
-const [questions, setQuestions] = useState([]);
+  const [questions, setQuestions] = useState([]);
 
-const [answers, setAnswers] = useState({});
+  const [answers, setAnswers] = useState({});
 
-const [results, setResults] = useState(null);
+  const [results, setResults] = useState(null);
 
-const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
 
-const [error, setError] = useState("");
+  const [error, setError] = useState("");
 
-const [step, setStep] = useState("setup");
+  const [step, setStep] = useState("setup");
 
-const [history, setHistory] = useState(readHistory);
-
-
-
-const [currentIndex, setCurrentIndex] = useState(0);
-
-const [timeLeft, setTimeLeft] = useState(QUESTION_TIME);
-
-const [timerActive, setTimerActive] = useState(false);
-
-const [recordingId, setRecordingId] = useState(null);
-
-const [voiceMessage, setVoiceMessage] = useState("");
-
-const [speechSupported, setSpeechSupported] = useState(false);
+  const [history, setHistory] = useState(readHistory);
 
 
 
-const recognitionRef = useRef(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
 
-const recognitionBaseRef = useRef("");
+  const [timeLeft, setTimeLeft] = useState(QUESTION_TIME);
 
-const currentQuestion = questions[currentIndex];
+  const [timerActive, setTimerActive] = useState(false);
+
+  const [recordingId, setRecordingId] = useState(null);
+
+  const [voiceMessage, setVoiceMessage] = useState("");
+
+  const [speechSupported, setSpeechSupported] = useState(false);
 
 
 
-const currentAnswer = currentQuestion
+  const recognitionRef = useRef(null);
+
+  const recognitionBaseRef = useRef("");
+
+
+
+  const currentQuestion = questions[currentIndex];
+
+
+
+  const currentAnswer = currentQuestion
 
     ? answers[currentQuestion.id] || ""
 
@@ -106,7 +710,7 @@ const currentAnswer = currentQuestion
 
 
 
-const completedCount = questions.filter(
+  const completedCount = questions.filter(
 
     (q) => (answers[q.id] || "").trim()
 
@@ -116,7 +720,7 @@ const completedCount = questions.filter(
 
   useEffect(() => {
 
-const SpeechRecognition =
+    const SpeechRecognition =
 
       window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -158,7 +762,7 @@ const SpeechRecognition =
 
 
 
-const timer = window.setInterval(() => {
+    const timer = window.setInterval(() => {
 
       setTimeLeft((previous) => {
 
@@ -208,7 +812,7 @@ const timer = window.setInterval(() => {
 
 
 
-function updateAnswer(questionId, value) {
+  function updateAnswer(questionId, value) {
 
     setAnswers((previous) => ({
 
@@ -222,7 +826,7 @@ function updateAnswer(questionId, value) {
 
 
 
-function stopRecording() {
+  function stopRecording() {
 
     setTimerActive(false);
 
@@ -242,7 +846,7 @@ function stopRecording() {
 
 
 
-function speakQuestion(question) {
+  function speakQuestion(question) {
 
     if (!("speechSynthesis" in window)) {
 
@@ -258,7 +862,7 @@ function speakQuestion(question) {
 
 
 
-const utterance = new SpeechSynthesisUtterance(question);
+    const utterance = new SpeechSynthesisUtterance(question);
 
     utterance.lang = "en-IN";
 
@@ -292,13 +896,13 @@ const utterance = new SpeechSynthesisUtterance(question);
 
 
 
-function startRecording(replaceAnswer = false) {
+  function startRecording(replaceAnswer = false) {
 
     if (!currentQuestion) return;
 
 
 
-const SpeechRecognition =
+    const SpeechRecognition =
 
       window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -344,7 +948,7 @@ const SpeechRecognition =
 
 
 
-const existingAnswer = replaceAnswer ? "" : currentAnswer;
+    const existingAnswer = replaceAnswer ? "" : currentAnswer;
 
     recognitionBaseRef.current = existingAnswer;
 
@@ -364,7 +968,7 @@ const existingAnswer = replaceAnswer ? "" : currentAnswer;
 
 
 
-const recognition = new SpeechRecognition();
+    const recognition = new SpeechRecognition();
 
     recognition.lang = "en-IN";
 
@@ -378,7 +982,7 @@ const recognition = new SpeechRecognition();
 
     recognition.onresult = (event) => {
 
-const transcript = Array.from(event.results)
+      const transcript = Array.from(event.results)
 
         .map((result) => result[0].transcript)
 
@@ -388,7 +992,7 @@ const transcript = Array.from(event.results)
 
 
 
-const combinedAnswer = recognitionBaseRef.current
+      const combinedAnswer = recognitionBaseRef.current
 
         ? `${recognitionBaseRef.current} ${transcript}`.trim()
 
@@ -474,7 +1078,7 @@ const combinedAnswer = recognitionBaseRef.current
 
 
 
-function moveToQuestion(nextIndex) {
+  function moveToQuestion(nextIndex) {
 
     if (nextIndex < 0 || nextIndex >= questions.length) return;
 
@@ -502,7 +1106,7 @@ function moveToQuestion(nextIndex) {
 
 
 
-const nextQuestion = questions[nextIndex];
+    const nextQuestion = questions[nextIndex];
 
 
 
@@ -529,46 +1133,52 @@ const nextQuestion = questions[nextIndex];
 
 
     if (!role.trim()) {
+
       setError("Please enter a target job role.");
+
       setLoading(false);
+
       return;
+
     }
+
+
 
     try {
 
-const response = await fetch("/api/generate-questions", {
+      const response = await fetch("/api/generate-questions", {
 
-  method: "POST",
+        method: "POST",
 
-  headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json" },
 
-  body: JSON.stringify({
+        body: JSON.stringify({
 
-    role,
+          role,
 
-    difficulty,
+          difficulty,
 
-    interviewType,
+          interviewType,
 
-    count: Number(questionCount),
+          count: Number(questionCount),
 
-    jobDescription,
+          jobDescription,
 
-    skills: skillsInput
+          skills: skillsInput
 
-      .split(",")
+            .split(",")
 
-      .map((skill) => skill.trim())
+            .map((skill) => skill.trim())
 
-      .filter(Boolean)
+            .filter(Boolean)
 
-  })
+        })
 
-});
+      });
 
 
 
-const data = await response.json();
+      const data = await response.json();
 
 
 
@@ -644,7 +1254,7 @@ const data = await response.json();
 
 
 
-const unanswered = questions.filter(
+    const unanswered = questions.filter(
 
       (q) => !(answers[q.id] || "").trim()
 
@@ -674,7 +1284,7 @@ const unanswered = questions.filter(
 
     try {
 
-const payload = questions.map((q) => ({
+      const payload = questions.map((q) => ({
 
         questionId: q.id,
 
@@ -686,7 +1296,7 @@ const payload = questions.map((q) => ({
 
 
 
-const response = await fetch("/api/evaluate", {
+      const response = await fetch("/api/evaluate", {
 
         method: "POST",
 
@@ -698,7 +1308,7 @@ const response = await fetch("/api/evaluate", {
 
 
 
-const data = await response.json();
+      const data = await response.json();
 
 
 
@@ -722,7 +1332,7 @@ const data = await response.json();
 
 
 
-const newSession = {
+      const newSession = {
 
         role,
 
@@ -748,7 +1358,7 @@ const newSession = {
 
 
 
-const updatedHistory = [newSession, ...readHistory()].slice(0, 50);
+      const updatedHistory = [newSession, ...readHistory()].slice(0, 50);
 
 
 
@@ -780,7 +1390,7 @@ const updatedHistory = [newSession, ...readHistory()].slice(0, 50);
 
 
 
-function restart() {
+  function restart() {
 
     stopRecording();
 
@@ -820,11 +1430,11 @@ function restart() {
 
 
 
-function formatTime(seconds) {
+  function formatTime(seconds) {
 
-const minutes = Math.floor(seconds / 60);
+    const minutes = Math.floor(seconds / 60);
 
-const remainingSeconds = seconds % 60;
+    const remainingSeconds = seconds % 60;
 
 
 
@@ -838,7 +1448,7 @@ const remainingSeconds = seconds % 60;
 
 
 
-const averageScore = history.length
+  const averageScore = history.length
 
     ? history.reduce((sum, item) => sum + Number(item.averageScore || 0), 0) /
 
@@ -848,7 +1458,7 @@ const averageScore = history.length
 
 
 
-const personalBest = history.length
+  const personalBest = history.length
 
     ? Math.max(...history.map((item) => Number(item.averageScore || 0)))
 
@@ -856,7 +1466,7 @@ const personalBest = history.length
 
 
 
-const latestSession = history[0];
+  const latestSession = history[0];
 
 
 
@@ -889,6 +1499,8 @@ const latestSession = history[0];
             Workspace
 
           </button>
+
+
 
           <button
 
@@ -964,6 +1576,8 @@ const latestSession = history[0];
 
                 </div>
 
+
+
                 <button className="dashboard-link" onClick={() => setStep("analytics")}>
 
                   View analytics →
@@ -998,6 +1612,8 @@ const latestSession = history[0];
 
               </div>
 
+
+
               <div className="feature-art" aria-hidden="true">
 
                 <div className="feature-orbit orbit-one"></div>
@@ -1030,6 +1646,8 @@ const latestSession = history[0];
 
                 </div>
 
+
+
                 <div className="step-label">01 / 03</div>
 
               </div>
@@ -1037,80 +1655,158 @@ const latestSession = history[0];
 
 
               <div className="field">
+
                 <label htmlFor="role">TARGET ROLE</label>
+
                 <input
+
                   id="role"
+
                   type="text"
+
                   value={role}
+
                   onChange={(e) => setRole(e.target.value)}
+
                   placeholder="e.g. Backend Developer"
+
                   maxLength={150}
+
                 />
+
               </div>
 
+
+
               <div className="field">
+
                 <label htmlFor="difficulty">DIFFICULTY LEVEL</label>
+
                 <select
+
                   id="difficulty"
+
                   value={difficulty}
+
                   onChange={(e) => setDifficulty(e.target.value)}
+
                 >
+
                   <option>Beginner</option>
+
                   <option>Intermediate</option>
+
                   <option>Advanced</option>
+
                 </select>
+
               </div>
 
+
+
               <div className="field">
+
                 <label htmlFor="interviewType">INTERVIEW TYPE</label>
+
                 <select
+
                   id="interviewType"
+
                   value={interviewType}
+
                   onChange={(e) => setInterviewType(e.target.value)}
+
                 >
+
                   <option value="Technical">Technical</option>
+
                   <option value="Behavioural">Behavioural</option>
+
                   <option value="Mixed">Mixed</option>
+
                 </select>
+
               </div>
 
+
+
               <div className="field">
+
                 <label htmlFor="questionCount">NUMBER OF QUESTIONS</label>
+
                 <select
+
                   id="questionCount"
+
                   value={questionCount}
+
                   onChange={(e) => setQuestionCount(Number(e.target.value))}
+
                 >
+
                   <option value={3}>3 questions</option>
+
                   <option value={5}>5 questions</option>
+
                   <option value={7}>7 questions</option>
+
                   <option value={10}>10 questions</option>
+
                 </select>
+
+
+
                 <small>Each question is worth 5 marks. Maximum 10 questions.</small>
+
               </div>
 
+
+
               <div className="field">
+
                 <label htmlFor="skillsInput">RELEVANT SKILLS (OPTIONAL)</label>
+
                 <input
+
                   id="skillsInput"
+
                   type="text"
+
                   value={skillsInput}
+
                   onChange={(e) => setSkillsInput(e.target.value)}
+
                   placeholder="e.g. Python, SQL, REST APIs"
+
                 />
+
               </div>
 
+
+
               <div className="field">
+
                 <label htmlFor="jobDescription">JOB DESCRIPTION (OPTIONAL)</label>
+
                 <textarea
+
                   id="jobDescription"
+
                   rows={4}
+
                   value={jobDescription}
+
                   onChange={(e) => setJobDescription(e.target.value)}
+
                   placeholder="Paste the job description to tailor your interview..."
+
                   maxLength={5000}
+
                 />
+
               </div>
+
+
 
               <div className="info-strip">
 
@@ -1122,6 +1818,8 @@ const latestSession = history[0];
 
                 </div>
 
+
+
                 <div className="info-item">
 
                   <strong>90s</strong>
@@ -1129,6 +1827,8 @@ const latestSession = history[0];
                   <span>Speaking time</span>
 
                 </div>
+
+
 
                 <div className="info-item">
 
@@ -1204,7 +1904,17 @@ const latestSession = history[0];
 
                     </div>
 
-                    <strong>{item.maxScore ? `${Number(item.totalScore || 0).toFixed(1)}/${item.maxScore}` : `${Number(item.averageScore || 0).toFixed(1)}/10`}</strong>
+
+
+                    <strong>
+
+                      {item.maxScore
+
+                        ? `${Number(item.totalScore || 0).toFixed(1)}/${item.maxScore}`
+
+                        : `${Number(item.averageScore || 0).toFixed(1)}/10`}
+
+                    </strong>
 
                   </div>
 
@@ -1244,9 +1954,15 @@ const latestSession = history[0];
 
                 <h2>{role}</h2>
 
-                <p>{difficulty} · {interviewType} · {questions.length} questions · {questions.length * 5} marks</p>
+                <p>
+
+                  {difficulty} · {interviewType} · {questions.length} questions · {questions.length * 5} marks
+
+                </p>
 
               </div>
+
+
 
               <div className="step-label">02 / 03</div>
 
@@ -1309,6 +2025,16 @@ const latestSession = history[0];
               />
 
             </div>
+
+
+
+            <VideoCapturePanel
+
+              questionId={currentQuestion.id}
+
+              recordingId={recordingId}
+
+            />
 
 
 
@@ -1451,6 +2177,8 @@ const latestSession = history[0];
                   words
 
                 </span>
+
+
 
                 <span>
 
@@ -1604,9 +2332,11 @@ const latestSession = history[0];
 
 function DashboardMetrics({ history }) {
 
-const sessions = history.length;
+  const sessions = history.length;
 
-const average = sessions
+
+
+  const average = sessions
 
     ? `${(
 
@@ -1620,7 +2350,7 @@ const average = sessions
 
 
 
-const best = sessions
+  const best = sessions
 
     ? `${Math.max(...history.map((item) => Number(item.averageScore || 0))).toFixed(1)}/10`
 
@@ -1628,7 +2358,7 @@ const best = sessions
 
 
 
-const latest = history[0];
+  const latest = history[0];
 
 
 
@@ -1648,6 +2378,8 @@ const latest = history[0];
 
       />
 
+
+
       <MetricCard
 
         label="AVERAGE SCORE"
@@ -1660,6 +2392,8 @@ const latest = history[0];
 
       />
 
+
+
       <MetricCard
 
         label="PERSONAL BEST"
@@ -1671,6 +2405,8 @@ const latest = history[0];
         icon="↗"
 
       />
+
+
 
       <MetricCard
 
@@ -1706,6 +2442,8 @@ function MetricCard({ label, value, detail, icon }) {
 
       </div>
 
+
+
       <strong>{value}</strong>
 
       <small>{detail}</small>
@@ -1720,9 +2458,11 @@ function MetricCard({ label, value, detail, icon }) {
 
 function AnalyticsView({ history, onStart }) {
 
-const sorted = [...history].slice(0, 10).reverse();
+  const sorted = [...history].slice(0, 10).reverse();
 
-const scores = sorted.map((item) =>
+
+
+  const scores = sorted.map((item) =>
 
     Math.max(0, Math.min(10, Number(item.averageScore || 0)))
 
@@ -1730,7 +2470,7 @@ const scores = sorted.map((item) =>
 
 
 
-const average = scores.length
+  const average = scores.length
 
     ? scores.reduce((sum, score) => sum + score, 0) / scores.length
 
@@ -1738,11 +2478,11 @@ const average = scores.length
 
 
 
-const best = scores.length ? Math.max(...scores) : 0;
+  const best = scores.length ? Math.max(...scores) : 0;
 
 
 
-const totalAnswers = history.reduce(
+  const totalAnswers = history.reduce(
 
     (sum, session) =>
 
@@ -1754,13 +2494,13 @@ const totalAnswers = history.reduce(
 
 
 
-const chartPoints = scores
+  const chartPoints = scores
 
     .map((score, index) => {
 
-const x = scores.length === 1 ? 250 : 35 + (index * 430) / (scores.length - 1);
+      const x = scores.length === 1 ? 250 : 35 + (index * 430) / (scores.length - 1);
 
-const y = 155 - score * 12;
+      const y = 155 - score * 12;
 
       return `${x},${y}`;
 
@@ -1770,9 +2510,9 @@ const y = 155 - score * 12;
 
 
 
-const dimensionAverages = DIMENSIONS.map(([key, label]) => {
+  const dimensionAverages = DIMENSIONS.map(([key, label]) => {
 
-const values = history.flatMap((session) =>
+    const values = history.flatMap((session) =>
 
       (session.results || [])
 
@@ -1821,6 +2561,8 @@ const values = history.flatMap((session) =>
             and opportunities to improve.
 
           </p>
+
+
 
           <button className="primary-button analytics-start" onClick={onStart}>
 
@@ -1874,6 +2616,8 @@ const values = history.flatMap((session) =>
 
           </p>
 
+
+
           <button className="primary-button" onClick={onStart}>
 
             Start an interview →
@@ -1905,6 +2649,8 @@ const values = history.flatMap((session) =>
                   <p>Recent {scores.length} saved sessions · scores out of 10</p>
 
                 </div>
+
+
 
                 <strong>{average.toFixed(1)}<small>/10 avg.</small></strong>
 
@@ -2000,13 +2746,15 @@ const values = history.flatMap((session) =>
 
                   {scores.map((score, index) => {
 
-const x = scores.length === 1
+                    const x = scores.length === 1
 
                       ? 250
 
                       : 35 + (index * 430) / (scores.length - 1);
 
-const y = 150 - score * 12;
+
+
+                    const y = 150 - score * 12;
 
 
 
@@ -2029,6 +2777,8 @@ const y = 150 - score * 12;
                           strokeWidth="3"
 
                         />
+
+
 
                         <text
 
@@ -2088,6 +2838,8 @@ const y = 150 - score * 12;
 
               </div>
 
+
+
               <small>{history.length} sessions included</small>
 
             </article>
@@ -2127,6 +2879,8 @@ const y = 150 - score * 12;
                         <b>{item.score.toFixed(1)}/10</b>
 
                       </div>
+
+
 
                       <div className="question-average-track">
 
@@ -2230,9 +2984,9 @@ const y = 150 - score * 12;
 
 function ResultsView({ results, onRestart }) {
 
-const dimensions = DIMENSIONS.map(([key, label]) => {
+  const dimensions = DIMENSIONS.map(([key, label]) => {
 
-const values = (results.results || [])
+    const values = (results.results || [])
 
       .map((item) => item.dimensionScores?.[key])
 
@@ -2276,6 +3030,8 @@ const values = (results.results || [])
 
         </div>
 
+
+
         <div className="step-label">03 / 03</div>
 
       </div>
@@ -2286,14 +3042,26 @@ const values = (results.results || [])
 
         <div className="score-label">OVERALL INTERVIEW SCORE</div>
 
+
+
         <div className="score-number">
+
           {Number(results.totalScore || 0).toFixed(1)}
+
           <span>/{results.maxScore || (results.totalQuestions || results.results?.length || 0) * 5}</span>
+
         </div>
+
+
+
         <p>
+
           Total marks across {results.totalQuestions || results.results?.length || 0} evaluated
+
           responses. Average performance: {Number(results.averageScore || 0).toFixed(1)}/10
+
           ({Number(results.percentage || 0).toFixed(0)}%).
+
         </p>
 
       </div>
@@ -2339,6 +3107,8 @@ const values = (results.results || [])
                   <b>{item.score.toFixed(1)}/10</b>
 
                 </div>
+
+
 
                 <div className="question-average-track">
 
@@ -2401,6 +3171,8 @@ const values = (results.results || [])
                       <b>{item.dimensionScores[key]}/10</b>
 
                     </div>
+
+
 
                     <div className="question-average-track">
 

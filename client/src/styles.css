@@ -1,4 +1,3 @@
-
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&display=swap');
 
 :root {
@@ -1590,5 +1589,270 @@ textarea:focus {
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
+  }
+}
+
+
+/* --------------------------------------------------
+   PREPWISE VIDEO INTERVIEW CAPTURE
+   Local browser-side webcam and answer recording UI.
+-------------------------------------------------- */
+
+.video-capture-panel {
+  margin: 22px 0;
+  padding: 22px;
+  border: 1px solid rgba(130, 149, 255, .22);
+  border-radius: 17px;
+  background: linear-gradient(145deg, rgba(21, 31, 53, .96), rgba(13, 20, 36, .96));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .025);
+}
+
+.video-capture-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 17px;
+}
+
+.video-capture-heading h3 {
+  margin: 8px 0 6px;
+  color: #f2f4ff;
+  font-family: Manrope, sans-serif;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.video-capture-heading p {
+  max-width: 650px;
+  margin: 0;
+  color: #9ba8c0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.camera-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border: 1px solid rgba(148, 163, 184, .2);
+  border-radius: 30px;
+  background: rgba(255, 255, 255, .035);
+  color: #aab5ca;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.camera-status-ready {
+  border-color: rgba(74, 222, 163, .25);
+  background: rgba(74, 222, 163, .07);
+  color: #77e7b7;
+}
+
+.camera-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8290a8;
+}
+
+.camera-status-ready .camera-status-dot {
+  background: #4adea3;
+  box-shadow: 0 0 10px rgba(74, 222, 163, .55);
+}
+
+.video-capture-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(190px, .65fr);
+  gap: 17px;
+  align-items: stretch;
+}
+
+.video-preview-frame {
+  position: relative;
+  display: grid;
+  min-height: 210px;
+  overflow: hidden;
+  place-items: center;
+  border: 1px solid rgba(148, 163, 184, .2);
+  border-radius: 13px;
+  background: #070b14;
+  aspect-ratio: 16 / 9;
+}
+
+.video-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: 360px;
+  object-fit: cover;
+  transform: scaleX(-1);
+  background: #070b14;
+}
+
+.video-preview-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 25px;
+  color: #aab5ca;
+  text-align: center;
+}
+
+.video-camera-symbol {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border: 1px solid rgba(130, 149, 255, .24);
+  border-radius: 15px;
+  background: rgba(130, 149, 255, .1);
+  color: #aebaff;
+  font-size: 23px;
+}
+
+.video-preview-placeholder strong {
+  color: #e7ebfa;
+  font-size: 13px;
+}
+
+.video-preview-placeholder span:last-child {
+  color: #8794ad;
+  font-size: 11px;
+}
+
+.video-recording-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(251, 113, 133, .34);
+  border-radius: 8px;
+  background: rgba(20, 10, 20, .82);
+  color: #ff9aaa;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
+.video-recording-badge .recording-dot {
+  width: 7px;
+  height: 7px;
+  margin: 0;
+}
+
+.video-capture-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, .025);
+}
+
+.video-capture-control-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.video-capture-control-copy strong {
+  color: #e8edff;
+  font-size: 13px;
+}
+
+.video-capture-control-copy span {
+  color: #929fba;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.video-camera-button {
+  width: 100%;
+  min-height: 43px;
+}
+
+.video-camera-button:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.video-capture-error {
+  margin: 0;
+  color: #ff9aaa;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.video-playback-section {
+  margin-top: 17px;
+  padding: 15px;
+  border: 1px solid rgba(74, 222, 163, .18);
+  border-radius: 12px;
+  background: rgba(74, 222, 163, .035);
+}
+
+.video-playback-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 11px;
+  color: #ccefe0;
+  font-size: 11px;
+}
+
+.video-playback-heading span {
+  color: #8fa69d;
+  font-variant-numeric: tabular-nums;
+}
+
+.video-playback {
+  display: block;
+  width: min(100%, 560px);
+  max-height: 330px;
+  border-radius: 10px;
+  background: #05080f;
+}
+
+.video-privacy-note {
+  margin: 14px 0 0;
+  color: #8290a8;
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+@media (max-width: 700px) {
+  .video-capture-panel {
+    padding: 16px;
+  }
+
+  .video-capture-heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .video-capture-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .video-preview-frame {
+    min-height: 180px;
+  }
+
+  .video-capture-controls {
+    padding: 14px;
   }
 }
