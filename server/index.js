@@ -1,8 +1,10 @@
+
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
+import multer from "multer";
 
 dotenv.config();
 
@@ -15,6 +17,24 @@ const distPath = path.resolve(__dirname, "../dist");
 
 app.use(cors());
 app.use(express.json({ limit: "100kb" }));
+
+// --------------------------------------------------
+// AUDIO UPLOAD CONFIGURATION
+// --------------------------------------------------
+
+const audioUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 20 * 1024 * 1024
+  },
+  fileFilter: (req, file, callback) => {
+    if (file.mimetype.startsWith("audio/")) {
+      return callback(null, true);
+    }
+
+    return callback(new Error("Unsupported audio format."));
+  }
+});
 
 // --------------------------------------------------
 // CONFIGURATION
@@ -101,8 +121,8 @@ function extractResponseText(content) {
 
   if (Array.isArray(content)) {
     return content
-      .filter((part) => part && part.type === "text")
-      .map((part) => part.text || "")
+      .filter(part => part && part.type === "text")
+      .map(part => part.text || "")
       .join("\n")
       .trim();
   }
@@ -133,12 +153,16 @@ function parseEvaluation(content) {
 function normalizeList(value) {
   if (Array.isArray(value)) {
     return value
-      .filter((item) => typeof item === "string")
+      .filter(item => typeof item === "string")
       .slice(0, 6);
   }
 
   return [];
 }
+
+// --------------------------------------------------
+// OPENROUTER API
+// --------------------------------------------------
 
 async function callOpenRouter({
   model = DEFAULT_MODEL,
@@ -301,7 +325,7 @@ app.post("/api/generate-questions", async (req, res) => {
     if (
       !Array.isArray(skills) ||
       skills.length > 20 ||
-      skills.some((skill) => typeof skill !== "string")
+      skills.some(skill => typeof skill !== "string")
     ) {
       return res.status(400).json({
         error: "Please provide a valid skills list."
@@ -715,7 +739,6 @@ ${JSON.stringify(
       ((totalScore / maxScore) * 100).toFixed(1)
     );
 
-    // Preserve a normalized /10 average for existing trend analytics.
     const averageScore = Number(
       ((totalScore / maxScore) * 10).toFixed(1)
     );
@@ -794,6 +817,184 @@ ${JSON.stringify(
 });
 
 // --------------------------------------------------
+// ASSEMBLYAI AUDIO TRANSCRIPTION
+// --------------------------------------------------
+
+app.post(
+  "/api/transcribe",
+  (req, res, next) => {
+    audioUpload.single("audio")(req, res, error => {
+      if (error instanceof multer.MulterError) {
+        const status =
+          error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+
+        return res.status(status).json({
+          error:
+            error.code === "LIMIT_FILE_SIZE"
+              ? "Audio file is larger than the 20 MB limit."
+              : error.message
+        });
+      }
+
+      if (error) {
+        return res.status(400).json({
+          error: error.message
+        });
+      }
+
+      next();
+    });
+  },
+  async (req, res) => {
+    try {
+      const apiKey = process.env.ASSEMBLYAI_API_KEY;
+
+      if (!apiKey) {
+        return res.status(500).json({
+          error: "AssemblyAI API key is not configured on the server."
+        });
+      }
+
+      if (!req.file) {
+        return res.status(400).json({
+          error: 'No audio file received. Send it as multipart field "audio".'
+        });
+      }
+
+      // Upload audio to AssemblyAI
+      const uploadResponse = await fetch(
+        "https://api.assemblyai.com/v2/upload",
+        {
+          method: "POST",
+          headers: {
+            authorization: apiKey,
+            "Content-Type": "application/octet-stream"
+          },
+          body: req.file.buffer,
+          signal: AbortSignal.timeout(120000)
+        }
+      );
+
+      if (!uploadResponse.ok) {
+        const details = await uploadResponse.text();
+
+        console.error(
+          "AssemblyAI upload failed:",
+          uploadResponse.status,
+          details
+        );
+
+        return res.status(502).json({
+          error: "AssemblyAI could not accept the audio upload."
+        });
+      }
+
+      const uploadData = await uploadResponse.json();
+
+      // Start transcription
+      const transcriptResponse = await fetch(
+        "https://api.assemblyai.com/v2/transcript",
+        {
+          method: "POST",
+          headers: {
+            authorization: apiKey,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            audio_url: uploadData.upload_url,
+            language_detection: true
+          }),
+          signal: AbortSignal.timeout(30000)
+        }
+      );
+
+      if (!transcriptResponse.ok) {
+        const details = await transcriptResponse.text();
+
+        console.error(
+          "AssemblyAI transcription request failed:",
+          transcriptResponse.status,
+          details
+        );
+
+        return res.status(502).json({
+          error: "AssemblyAI could not start the transcription."
+        });
+      }
+
+      const transcriptData = await transcriptResponse.json();
+      const transcriptId = transcriptData.id;
+
+      // Poll until transcription completes.
+      // Maximum wait: 3 minutes.
+      const deadline = Date.now() + 180000;
+
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+
+        const statusResponse = await fetch(
+          `https://api.assemblyai.com/v2/transcript/${transcriptId}`,
+          {
+            headers: {
+              authorization: apiKey
+            },
+            signal: AbortSignal.timeout(20000)
+          }
+        );
+
+        if (!statusResponse.ok) {
+          console.error(
+            "AssemblyAI status check failed:",
+            statusResponse.status
+          );
+
+          return res.status(502).json({
+            error: "Unable to retrieve the transcription result."
+          });
+        }
+
+        const result = await statusResponse.json();
+
+        if (result.status === "completed") {
+          return res.json({
+            success: true,
+            transcript: result.text || "",
+            transcriptId
+          });
+        }
+
+        if (result.status === "error") {
+          console.error(
+            "AssemblyAI transcription error:",
+            result.error
+          );
+
+          return res.status(502).json({
+            error: result.error || "AssemblyAI transcription failed."
+          });
+        }
+      }
+
+      return res.status(504).json({
+        error: "Transcription is taking too long. Please try again."
+      });
+
+    } catch (error) {
+      console.error("PREPWISE transcription error:", error);
+
+      return res.status(
+        error.name === "TimeoutError" ||
+        error.name === "AbortError"
+          ? 504
+          : 502
+      ).json({
+        error: "Transcription service could not complete the request."
+      });
+    }
+  }
+);
+
+// --------------------------------------------------
 // PRODUCTION FRONTEND
 // --------------------------------------------------
 
@@ -806,7 +1007,7 @@ app.get("*", (req, res, next) => {
 
   res.sendFile(
     path.join(distPath, "index.html"),
-    (error) => {
+    error => {
       if (error) {
         res.status(404).send(
           "PREPWISE frontend not built. Run npm run build."
